@@ -10,6 +10,10 @@ function orderController () {
                 return res.status(422).json({ message : 'All fields are required' });
             }
 
+            if (!req.session.cart || !req.session.cart.totalQty) {
+                return res.status(422).json({ message: 'Your cart is empty' })
+            }
+
             const order = new Order({
                 customerId: req.user._id,
                 items: req.session.cart.items,
@@ -18,7 +22,15 @@ function orderController () {
             })
             order.save().then(result => {
                 Order.populate(result, { path: 'customerId' }, (err, placedOrder) => {
-                    // req.flash('success', 'Order placed successfully')
+                    if (err || !placedOrder) {
+                        delete req.session.cart
+                        return res.status(500).json({ message: 'Order saved. Check your orders before retrying.' })
+                    }
+                    const finish = (saved, message) => {
+                        delete req.session.cart
+                        req.app.get('eventEmitter').emit('orderPlaced', saved)
+                        return res.json({ message })
+                    }
 
                     // Stripe payment
                     if(paymentType === 'card') {
@@ -31,22 +43,17 @@ function orderController () {
                             placedOrder.paymentStatus = true
                             placedOrder.paymentType = paymentType
                             placedOrder.save().then((ord) => {
-                                // Emit
-                                const eventEmitter = req.app.get('eventEmitter')
-                                eventEmitter.emit('orderPlaced', ord)
+                                return finish(ord, 'Payment successful, Order placed successfully')
+                            }).catch(() => {
                                 delete req.session.cart
-                                return res.json({ message : 'Payment successful, Order placed successfully' });
-                            }).catch((err) => {
-                                console.log(err)
+                                return res.status(500).json({ message: 'Payment received. Contact support before retrying.' })
                             })
 
-                        }).catch((err) => {
-                            delete req.session.cart
-                            return res.json({ message : 'OrderPlaced but payment failed, You can pay at delivery time' });
+                        }, () => {
+                            return finish(placedOrder, 'Order placed but payment failed. You can pay at delivery time')
                         })
                     } else {
-                        delete req.session.cart
-                        return res.json({ message : 'Order placed succesfully' });
+                        return finish(placedOrder, 'Order placed successfully')
                     }
                 })
             }).catch(err => {
